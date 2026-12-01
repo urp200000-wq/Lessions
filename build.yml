@@ -1,0 +1,381 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Create Android project
+        run: |
+          cat > "project/settings.gradle.kts" <<'FILE_END_0'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Lessons"
+          include(":app")
+          FILE_END_0
+          cat > "project/build.gradle.kts" <<'FILE_END_1'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          FILE_END_1
+          cat > "project/gradle.properties" <<'FILE_END_2'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          FILE_END_2
+          mkdir -p "project/app"
+          cat > "project/app/build.gradle.kts" <<'FILE_END_3'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.example.lessons"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.example.lessons"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.glance:glance-appwidget:1.1.1")
+              implementation("androidx.compose.ui:ui:1.7.5")
+          }
+          FILE_END_3
+          mkdir -p "project/app/src/main"
+          cat > "project/app/src/main/AndroidManifest.xml" <<'FILE_END_4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Уроки"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <receiver
+                      android:name=".LessonsReceiver"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.appwidget.provider"
+                          android:resource="@xml/lessons_widget_info" />
+                  </receiver>
+              </application>
+          </manifest>
+          FILE_END_4
+          mkdir -p "project/app/src/main/java/com/example/lessons"
+          cat > "project/app/src/main/java/com/example/lessons/MainActivity.kt" <<'FILE_END_5'
+          package com.example.lessons
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val tv = TextView(this)
+                  tv.text = "Виджет установлен.\n\nДолгий тап по рабочему столу → Виджеты → Уроки"
+                  tv.textSize = 18f
+                  tv.setPadding(48, 120, 48, 48)
+                  setContentView(tv)
+              }
+          }
+          FILE_END_5
+          mkdir -p "project/app/src/main/java/com/example/lessons"
+          cat > "project/app/src/main/java/com/example/lessons/LessonsWidget.kt" <<'FILE_END_6'
+          package com.example.lessons
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.glance.GlanceId
+          import androidx.glance.GlanceModifier
+          import androidx.glance.ImageProvider
+          import androidx.glance.appwidget.GlanceAppWidget
+          import androidx.glance.appwidget.GlanceAppWidgetReceiver
+          import androidx.glance.appwidget.cornerRadius
+          import androidx.glance.appwidget.provideContent
+          import androidx.glance.appwidget.updateAll
+          import androidx.glance.background
+          import androidx.glance.layout.*
+          import androidx.glance.text.FontWeight
+          import androidx.glance.text.Text
+          import androidx.glance.text.TextStyle
+          import androidx.glance.unit.ColorProvider
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import java.time.*
+          import java.time.format.TextStyle as DayStyle
+          import java.util.Locale
+
+          // ───────────── РАСПИСАНИЕ (редактируй здесь) ─────────────
+
+          data class Lesson(
+              val subject: String,
+              val icon: String,      // эмодзи
+              val rooms: String,     // "55" или "46, 58, 18"
+              val start: LocalTime,
+              val end: LocalTime
+          )
+
+          private val DAY = listOf(
+              Lesson("История",    "🏛️", "55",         LocalTime.of(8, 30),  LocalTime.of(9, 10)),
+              Lesson("Алгебра",    "➗",  "3",          LocalTime.of(9, 20),  LocalTime.of(10, 0)),
+              Lesson("ИЗО",        "🎨", "30",         LocalTime.of(10, 20), LocalTime.of(11, 0)),
+              Lesson("Английский", "🇬🇧", "46, 58, 18", LocalTime.of(11, 20), LocalTime.of(12, 0)),
+          )
+
+          // Для примера на все будни одно и то же — замени на своё
+          val SCHEDULE: Map<DayOfWeek, List<Lesson>> = mapOf(
+              DayOfWeek.MONDAY to DAY,
+              DayOfWeek.TUESDAY to DAY,
+              DayOfWeek.WEDNESDAY to DAY,
+              DayOfWeek.THURSDAY to DAY,
+              DayOfWeek.FRIDAY to DAY,
+          )
+
+          // ───────────── ЛОГИКА ─────────────
+
+          data class Slot(val lesson: Lesson, val start: LocalDateTime, val end: LocalDateTime)
+          data class WidgetState(val next: Slot?, val later: List<Slot>, val label: String)
+
+          private fun slotsFor(day: LocalDate): List<Slot> =
+              SCHEDULE[day.dayOfWeek].orEmpty().map { Slot(it, day.atTime(it.start), day.atTime(it.end)) }
+
+          private fun buildState(now: LocalDateTime): WidgetState {
+              for (offset in 0L..7L) {
+                  val day = now.toLocalDate().plusDays(offset)
+                  val slots = slotsFor(day).filter { offset > 0 || it.end.isAfter(now) }
+                  val first = slots.firstOrNull() ?: continue
+                  val label = when {
+                      offset == 0L -> if (!now.isBefore(first.start)) "Сейчас" else "Сегодня"
+                      offset == 1L -> "Завтра"
+                      else -> day.dayOfWeek.getDisplayName(DayStyle.FULL, Locale("ru"))
+                          .replaceFirstChar { it.uppercase() }
+                  }
+                  return WidgetState(first, slots.drop(1).take(3), label)
+              }
+              return WidgetState(null, emptyList(), "")
+          }
+
+          /** Когда в следующий раз надо обновить виджет (начало/конец урока или полночь). */
+          private fun nextRefresh(now: LocalDateTime): LocalDateTime {
+              val today = now.toLocalDate()
+              val points = slotsFor(today).flatMap { listOf(it.start, it.end) }.filter { it.isAfter(now) }
+              return points.minOrNull() ?: today.plusDays(1).atTime(0, 1)
+          }
+
+          private fun LocalDateTime.hm() = "%d:%02d".format(hour, minute)
+
+          // ───────────── ВИДЖЕТ ─────────────
+
+          class LessonsWidget : GlanceAppWidget() {
+              override suspend fun provideGlance(context: Context, id: GlanceId) {
+                  val state = buildState(LocalDateTime.now())
+                  provideContent { Content(state) }
+              }
+          }
+
+          @Composable
+          private fun Content(s: WidgetState) {
+              val white = ColorProvider(Color.White)
+              val gold = ColorProvider(Color(0xFFFFE09E))
+              val soft = ColorProvider(Color(0xB3FFFFFF))
+
+              Row(
+                  modifier = GlanceModifier
+                      .fillMaxSize()
+                      .background(ImageProvider(R.drawable.widget_bg))
+                      .padding(14.dp)
+              ) {
+                  val next = s.next
+                  if (next == null) {
+                      Text("Уроков нет 🎉", style = TextStyle(color = white, fontSize = 20.sp, fontWeight = FontWeight.Bold))
+                      return@Row
+                  }
+
+                  // Левая часть
+                  Column(modifier = GlanceModifier.defaultWeight().fillMaxHeight()) {
+                      Text("СЛЕДУЮЩИЙ УРОК", style = TextStyle(color = gold, fontSize = 10.sp, fontWeight = FontWeight.Bold))
+                      Spacer(GlanceModifier.height(6.dp))
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Box(
+                              modifier = GlanceModifier.size(44.dp)
+                                  .background(ColorProvider(Color(0x26FFFFFF))).cornerRadius(12.dp),
+                              contentAlignment = Alignment.Center
+                          ) { Text(next.lesson.icon, style = TextStyle(fontSize = 24.sp)) }
+                          Spacer(GlanceModifier.width(8.dp))
+                          Column {
+                              Text(next.lesson.subject, maxLines = 1,
+                                  style = TextStyle(color = white, fontSize = 14.sp, fontWeight = FontWeight.Bold))
+                              Spacer(GlanceModifier.height(3.dp))
+                              Box(
+                                  modifier = GlanceModifier
+                                      .background(ColorProvider(Color(0x40000000))).cornerRadius(10.dp)
+                                      .padding(horizontal = 7.dp, vertical = 2.dp)
+                              ) { Text("каб. ${next.lesson.rooms}", maxLines = 1, style = TextStyle(color = white, fontSize = 9.sp)) }
+                          }
+                      }
+                      Spacer(GlanceModifier.defaultWeight())
+                      Text("${next.start.hm()} – ${next.end.hm()}", maxLines = 1,
+                          style = TextStyle(color = white, fontSize = 28.sp, fontWeight = FontWeight.Bold))
+                      Text(s.label, style = TextStyle(color = gold, fontSize = 14.sp, fontWeight = FontWeight.Bold))
+                  }
+
+                  Spacer(GlanceModifier.width(10.dp))
+
+                  // Правая часть: «Дальше»
+                  Column(
+                      modifier = GlanceModifier.width(125.dp).fillMaxHeight()
+                          .background(ColorProvider(Color(0x1FFFFFFF))).cornerRadius(18.dp).padding(10.dp)
+                  ) {
+                      Text("ДАЛЬШЕ", style = TextStyle(color = soft, fontSize = 10.sp, fontWeight = FontWeight.Bold))
+                      Spacer(GlanceModifier.height(6.dp))
+                      s.later.forEach { l ->
+                          Text("${l.lesson.icon} ${l.lesson.subject}", maxLines = 1,
+                              style = TextStyle(color = white, fontSize = 13.sp, fontWeight = FontWeight.Bold))
+                          Text("${l.start.hm()} · каб. ${l.lesson.rooms}", maxLines = 1,
+                              style = TextStyle(color = soft, fontSize = 10.sp))
+                          Spacer(GlanceModifier.height(6.dp))
+                      }
+                  }
+              }
+          }
+
+          // ───────────── RECEIVER + обновление по времени ─────────────
+
+          class LessonsReceiver : GlanceAppWidgetReceiver() {
+              override val glanceAppWidget: GlanceAppWidget = LessonsWidget()
+
+              override fun onReceive(context: Context, intent: Intent) {
+                  super.onReceive(context, intent)
+                  if (intent.action == ACTION_REFRESH) {
+                      val pending = goAsync()
+                      CoroutineScope(Dispatchers.Default).launch {
+                          try { LessonsWidget().updateAll(context) } finally { pending.finish() }
+                      }
+                  }
+                  scheduleNext(context)
+              }
+
+              private fun scheduleNext(context: Context) {
+                  val at = nextRefresh(LocalDateTime.now()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                  val pi = PendingIntent.getBroadcast(
+                      context, 0,
+                      Intent(context, LessonsReceiver::class.java).setAction(ACTION_REFRESH),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).set(AlarmManager.RTC, at, pi)
+              }
+
+              companion object { const val ACTION_REFRESH = "com.example.lessons.REFRESH" }
+          }
+          FILE_END_6
+          mkdir -p "project/app/src/main/res/xml"
+          cat > "project/app/src/main/res/xml/lessons_widget_info.xml" <<'FILE_END_7'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp"
+              android:minHeight="110dp"
+              android:targetCellWidth="4"
+              android:targetCellHeight="2"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen"
+              android:initialLayout="@layout/glance_default_loading_layout" />
+          FILE_END_7
+          mkdir -p "project/app/src/main/res/drawable"
+          cat > "project/app/src/main/res/drawable/widget_bg.xml" <<'FILE_END_8'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="rectangle">
+              <gradient
+                  android:angle="315"
+                  android:startColor="#B07529"
+                  android:endColor="#6E4719" />
+              <corners android:radius="24dp" />
+          </shape>
+          FILE_END_8
+
+      - name: Make sure SDK 35 is installed
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: project
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lessons-apk
+          path: project/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: "Уроки APK ${{ github.run_number }}"
+          files: project/app/build/outputs/apk/debug/app-debug.apk
